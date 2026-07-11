@@ -55,7 +55,8 @@ cmake .. \
 echo "==> Compiling (this takes several minutes)"
 make -j"$(sysctl -n hw.ncpu)"
 
-PYWRAP="$PWD/wrappers/python"
+# The compiled module lands in build/Release (wrappers/python holds only CMake files).
+PYWRAP="$PWD/Release"
 echo
 echo "==> Build complete."
 echo "The pyrealsense2 module is in: $PYWRAP"
