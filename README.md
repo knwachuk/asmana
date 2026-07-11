@@ -17,14 +17,32 @@ export/visualize) demonstrated in the reference tutorial series.
 
 - An Intel RealSense depth camera (D400 series, e.g. D415/D435/D455, or L515).
 - Intel RealSense SDK 2.0 (`librealsense`) with the Python wrapper.
-- **Python 3.11 or 3.12** — `pyrealsense2` / `open3d` do not yet publish wheels
-  for Python 3.14. Create a matching virtual environment:
+- **Python 3.12** (or 3.10/3.11) — `open3d` has no wheels for 3.13/3.14.
 
 ```bash
-python3.11 -m venv .venv
+python3.12 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements.txt        # numpy, open3d, opencv-python
 ```
+
+### Installing `pyrealsense2`
+
+`requirements.txt` deliberately omits `pyrealsense2` because its install differs
+by platform:
+
+- **Linux / Windows** — a wheel exists:
+  ```bash
+  pip install pyrealsense2>=2.54.1
+  ```
+- **macOS (Apple Silicon or Intel)** — Intel publishes **no macOS wheel**, so
+  `pip install pyrealsense2` fails with *"No matching distribution found"*. Build
+  `librealsense` from source with the Python binding:
+  ```bash
+  source .venv/bin/activate
+  bash scripts/build_pyrealsense2_macos.sh
+  # then follow the printed PYTHONPATH instruction
+  ```
+  Requires Xcode Command Line Tools (`xcode-select --install`) and Homebrew.
 
 ## Quick start
 
