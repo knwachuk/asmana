@@ -24,9 +24,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import os
 import time
 
-import cv2
+# Must be set BEFORE cv2 loads the AVFoundation backend, or it has no effect.
+# This skips OpenCV's own camera-authorization *request* on macOS. It does NOT
+# grant macOS TCC permission — if the host app lacks Camera permission the OS
+# can still withhold frames; this only avoids OpenCV's blocking auth prompt.
+os.environ.setdefault("OPENCV_AVFOUNDATION_SKIP_AUTH", "1")
+
+import cv2  # noqa: E402  (import intentionally after the env var above)
 
 
 def _backend_name(cap: cv2.VideoCapture) -> str:
