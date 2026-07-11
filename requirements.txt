@@ -1,0 +1,15 @@
+# ASMaNA — Intel RealSense 3D point cloud
+#
+# NOTE ON PYTHON VERSION:
+#   pyrealsense2 and open3d currently ship wheels for CPython 3.7–3.12
+#   (3.13 partial). They do NOT yet have wheels for Python 3.14. Use a
+#   3.11 or 3.12 virtual environment to run this project:
+#
+#       python3.11 -m venv .venv
+#       source .venv/bin/activate
+#       pip install -r requirements.txt
+#
+pyrealsense2>=2.54.1      # Intel RealSense SDK 2.0 Python wrapper
+numpy>=1.24,<2.1          # array math
+open3d>=0.18.0            # point-cloud math + 3D visualization
+opencv-python>=4.8.0      # 2D depth/color preview windows
