@@ -7,14 +7,19 @@ name = "asmana"
 version = "0.1.0"
 description = "Intel RealSense 3D point cloud capture and visualization"
 readme = "README.md"
-requires-python = ">=3.8,<3.13"
+requires-python = ">=3.10,<3.13"
 license = { file = "LICENSE" }
+# pyrealsense2 is intentionally omitted: no macOS wheel exists (build from
+# source via scripts/build_pyrealsense2_macos.sh). On Linux/Windows install it
+# with the "realsense" extra below.
 dependencies = [
-    "pyrealsense2>=2.54.1",
     "numpy>=1.24,<2.1",
     "open3d>=0.18.0",
     "opencv-python>=4.8.0",
 ]
+
+[project.optional-dependencies]
+realsense = ["pyrealsense2>=2.54.1"]  # Linux/Windows only
 
 [tool.setuptools.packages.find]
 where = ["src"]
