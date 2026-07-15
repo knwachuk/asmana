@@ -1,0 +1,46 @@
+# ASMaNA ROS 2 (Humble) image: RealSense -> SLAM -> Nav2, arm64.
+#
+# Build (from repo root):
+#   docker build -f docker/Dockerfile.ros2 -t asmana:ros2 .
+#
+# Run on an arm64 LINUX host with the camera attached:
+#   docker run --rm -it --privileged --network host \
+#       --device /dev/bus/usb \
+#       -v /dev:/dev \
+#       asmana:ros2 \
+#       ros2 launch asmana_nav bringup.launch.py
+#
+# ROS 2 + RealSense + Nav2 require Linux; there is no macOS/Windows path (and
+# Docker Desktop has no USB passthrough). See docker/README.md.
+FROM ros:humble-ros-base
+
+SHELL ["/bin/bash", "-c"]
+
+# ROS 2 stack: RealSense wrapper, point-cloud->laser, SLAM, Nav2.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ros-humble-realsense2-camera \
+        ros-humble-pointcloud-to-laserscan \
+        ros-humble-slam-toolbox \
+        ros-humble-navigation2 \
+        ros-humble-nav2-bringup \
+        ros-humble-tf2-ros \
+        ros-humble-robot-state-publisher \
+        ros-humble-rviz2 \
+        python3-colcon-common-extensions \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /ros2_ws
+COPY ros2_ws/src ./src
+
+# Build the asmana_nav package.
+RUN source /opt/ros/humble/setup.bash \
+    && colcon build --symlink-install
+
+# Source ROS + the workspace on every shell.
+RUN echo "source /opt/ros/humble/setup.bash" >> /root/.bashrc \
+    && echo "source /ros2_ws/install/setup.bash" >> /root/.bashrc
+
+COPY docker/ros2_entrypoint.sh /ros2_entrypoint.sh
+RUN chmod +x /ros2_entrypoint.sh
+ENTRYPOINT ["/ros2_entrypoint.sh"]
+CMD ["ros2", "launch", "asmana_nav", "bringup.launch.py"]

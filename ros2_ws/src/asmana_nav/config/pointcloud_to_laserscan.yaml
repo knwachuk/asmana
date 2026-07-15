@@ -1,0 +1,20 @@
+pointcloud_to_laserscan:
+  ros__parameters:
+    # Frame the emitted LaserScan is expressed in.
+    target_frame: camera_link
+    transform_tolerance: 0.01
+
+    # Slice of the point cloud (metres) treated as the 2D scan plane.
+    min_height: -0.20
+    max_height: 0.30
+
+    angle_min: -1.5708   # -90 deg
+    angle_max: 1.5708    #  90 deg
+    angle_increment: 0.0087   # ~0.5 deg
+    scan_time: 0.0333    # 30 fps
+    range_min: 0.20      # RealSense D400 near limit
+    range_max: 8.0
+    use_inf: true
+    inf_epsilon: 1.0
+    # 0 = use all available CPU cores for the projection.
+    concurrency_level: 0
