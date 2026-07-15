@@ -60,10 +60,10 @@ python -m asmana.live_point_cloud
 ## Point cloud visualization (no camera required)
 
 `asmana.visualize_point_cloud` renders a point cloud from a saved file or a
-generated sample scene — useful for inspecting captured `.ply` files or for a
-demo when no RealSense is attached. It renders **offscreen to an image**
-(headless-safe, via a hidden window) or opens an **interactive** window on a
-host with a display.
+generated **sample room scene** (floor, ceiling, three walls, a window, a table
+and a chair) — useful for inspecting captured `.ply` files or for a demo when no
+RealSense is attached. It renders **offscreen to an image** (headless-safe, via
+a hidden window) or opens an **interactive** window on a host with a display.
 
 ```bash
 # Generate a sample scene, save it, and render an image of it (headless):
@@ -74,8 +74,7 @@ python -m asmana.visualize_point_cloud --sample \
 python -m asmana.visualize_point_cloud --input output/cloud.ply --show
 ```
 
-Example of the generated sample scene (a height-colored sphere on a rippled
-ground plane), rendered headless:
+Example of the generated sample room scene, rendered headless:
 
 ![sample point cloud render](docs/sample_render.png)
 
