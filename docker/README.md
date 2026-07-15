@@ -4,6 +4,12 @@ A containerized, reproducible build of the RealSense **capture** pipeline for
 arm64. Because arm64 Linux has a `pyrealsense2` wheel, the image needs no source
 compile (unlike native macOS).
 
+> **Build from a branch that has the capture module.** `3d-point-cloud` (and
+> `point-cloud-visualization`) contain `asmana.capture_point_cloud`; the default
+> `main` branch has only the shared camera helper, so an image built from `main`
+> supports just the sanity check (`python -m asmana.realsense_camera`), not
+> `--auto` capture. `git switch 3d-point-cloud` before building.
+
 ## ⚠️ Where the live camera works
 
 Accessing the physical RealSense camera from inside a container requires **USB
