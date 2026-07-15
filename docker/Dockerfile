@@ -14,7 +14,10 @@
 # for offline/.bag processing and CI.
 #
 # python:3.12-slim is multi-arch; on an arm64 host Docker pulls the arm64 variant.
-FROM python:3.12-slim-bookworm
+# NOTE: must be trixie (glibc 2.41), NOT bookworm (glibc 2.36). Intel's aarch64
+# pyrealsense2 wheel is tagged manylinux2014 but actually requires GLIBC_2.38,
+# so it fails to import on bookworm.
+FROM python:3.12-slim-trixie
 
 # Runtime libraries:
 #   libusb-1.0-0  -> pyrealsense2 USB backend
