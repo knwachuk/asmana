@@ -1,0 +1,10 @@
+# Container dependencies (arm64 Linux). Unlike macOS, arm64 Linux HAS a
+# pyrealsense2 manylinux2014_aarch64 wheel, so no source build is needed.
+#
+# open3d is intentionally excluded: it publishes no aarch64 Linux wheel, and the
+# live 3D viewer is a GUI app not suited to a headless container. The container
+# targets the headless capture pipeline (depth+color -> textured point cloud ->
+# .ply). Run the Open3D live viewer on the host, or on saved .ply files.
+pyrealsense2>=2.54.1
+numpy>=1.24,<2.1
+opencv-python-headless>=4.8.0

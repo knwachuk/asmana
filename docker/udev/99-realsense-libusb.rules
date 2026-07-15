@@ -1,0 +1,15 @@
+# Intel RealSense (librealsense) udev rules.
+# Install on the HOST (not in the container):
+#   sudo cp 99-realsense-libusb.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+#
+# Grants non-root access to Intel RealSense USB devices (vendor 8086) so the
+# container (or a non-root user) can open the camera. This vendor-wide match
+# covers the D400 series, L500 series, T2xx, and SR300.
+
+SUBSYSTEMS=="usb", ATTRS{idVendor}=="8086", MODE:="0666", GROUP:="plugdev"
+
+# Motion module / IMU exposed through the IIO and HID subsystems.
+KERNEL=="iio*", ATTRS{idVendor}=="8086", MODE:="0777", GROUP:="plugdev"
+DRIVER=="hid_sensor_custom", ATTRS{idVendor}=="8086", MODE:="0777", GROUP:="plugdev"
+KERNEL=="hidraw*", ATTRS{idVendor}=="8086", MODE="0666", GROUP="plugdev"

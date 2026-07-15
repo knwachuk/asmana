@@ -1,0 +1,34 @@
+# ASMaNA container orchestration.
+#
+#   docker compose build
+#   docker compose run --rm asmana                 # camera sanity check
+#   docker compose run --rm capture                # capture one .ply to ./output
+#
+# Live camera requires an arm64 LINUX host (USB passthrough). On macOS/Windows
+# Docker Desktop the camera is NOT reachable — the services still build and run
+# for offline work. To enable the camera on Linux, uncomment the `privileged`
+# and `devices` lines in the `x-camera` anchor below.
+
+x-camera: &camera
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: asmana:arm64
+  volumes:
+    - ./output:/app/output
+  # --- arm64 Linux host only: grant USB access to the RealSense device ---
+  # privileged: true
+  # devices:
+  #   - "/dev/bus/usb:/dev/bus/usb"
+
+services:
+  # Default: enumerate devices / stream 30 frames as a sanity check.
+  asmana:
+    <<: *camera
+
+  # One-shot capture: warm up, grab a textured cloud, write it to ./output.
+  capture:
+    <<: *camera
+    command: >
+      python -m asmana.capture_point_cloud --auto
+      --output /app/output/cloud.ply
