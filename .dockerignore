@@ -1,0 +1,17 @@
+.git/
+.venv/
+venv/
+env/
+output/
+captures/
+*.ply
+*.pcd
+*.bag
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+# large non-code artifacts
+*.docx
+*.png
+scripts/test-pyrealsense2-macos.sh
