@@ -13,6 +13,8 @@ venv/
 env/
 .env
 
+.test/
+
 # Point cloud / capture outputs
 output/
 captures/
