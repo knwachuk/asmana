@@ -32,6 +32,7 @@ Usage (inside the capture container, camera passed through):
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import os
 import socket
@@ -45,6 +46,7 @@ import cv2
 import numpy as np
 import pyrealsense2 as rs
 
+from .objectstore import make_store
 from .realsense_camera import _USB_HELP, _is_transient, _try_hardware_reset
 
 # key -> (our idx, panel label, kind). Order defines panel layout.
@@ -75,6 +77,14 @@ class Streamer:
         self._ply_req = threading.Event()
         self._ply_done = threading.Event()
         self._ply_bytes: bytes | None = None
+        # recording state
+        self._rec_lock = threading.Lock()
+        self.recording = False
+        self._writer = None
+        self._rec_path: str | None = None
+        self._rec_frames = 0
+        self._session: dict | None = None
+        self._store = None
 
     # -- pipeline bring-up with graceful fallback ------------------------
     def _config(self, ir: bool, depth: bool, color: bool) -> rs.config:
@@ -148,7 +158,9 @@ class Streamer:
                 if spec["color"]:
                     c = frames.get_color_frame()
                     if c:
-                        self._store("color", np.asanyarray(c.get_data()), q, win)
+                        color_bgr = np.asanyarray(c.get_data())
+                        self._store("color", color_bgr, q, win)
+                        self._record_frame(color_bgr)
                 if spec["ir"]:
                     ir1 = frames.get_infrared_frame(1)
                     ir2 = frames.get_infrared_frame(2)
@@ -254,12 +266,95 @@ class Streamer:
                                 "kind": kind, "fps": self.rate.get(k, 0.0)})
         return {"device": DEVICE, "camera_type": self.camera_type,
                 "has_depth": self.has_depth, "has_color": self.has_color,
-                "streams": streams}
+                "streams": streams,
+                "recording": self.recording, "session": self._session}
 
     def get_ply(self, timeout: float = 6.0) -> bytes | None:
         self._ply_done.clear()
         self._ply_req.set()
         return self._ply_bytes if self._ply_done.wait(timeout) else None
+
+    # -- recording -------------------------------------------------------
+    def _store_get(self):
+        if self._store is None:
+            self._store = make_store()
+        return self._store
+
+    def _record_frame(self, bgr: np.ndarray) -> None:
+        with self._rec_lock:
+            if self.recording and self._writer is not None:
+                self._writer.write(bgr)
+                self._rec_frames += 1
+
+    def start_record(self, operator_id: str) -> dict:
+        """Begin a capture session. Metadata (device/operator/timestamp) is
+        recorded once here; per-frame video is written until stop_record()."""
+        with self._rec_lock:
+            if self.recording:
+                return {"ok": False, "error": "already recording", "session": self._session}
+            if not self.has_color:
+                return {"ok": False, "error": "no color stream available to record"}
+            start = datetime.datetime.now(datetime.timezone.utc)
+            sid = f"{DEVICE}_{start.strftime('%Y%m%dT%H%M%SZ')}"
+            path = os.path.join(tempfile.gettempdir(), sid + ".avi")
+            writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"),
+                                     float(self.fps), (self.width, self.height))
+            if not writer.isOpened():
+                return {"ok": False, "error": "could not open video writer"}
+            self._writer = writer
+            self._rec_path = path
+            self._rec_frames = 0
+            self._session = {"session_id": sid, "device_id": DEVICE,
+                             "operator_id": operator_id or "unknown",
+                             "started_at": start.isoformat()}
+            self.recording = True
+        print(f"[rec] START {sid} operator={operator_id!r}")
+        return {"ok": True, "session": self._session}
+
+    def stop_record(self) -> dict:
+        """Finalize the session: write the manifest once and upload both to
+        the object store (local MinIO by default, filesystem fallback)."""
+        with self._rec_lock:
+            if not self.recording:
+                return {"ok": False, "error": "not recording"}
+            self.recording = False
+            writer, path = self._writer, self._rec_path
+            frames, session = self._rec_frames, dict(self._session or {})
+            self._writer = self._rec_path = self._session = None
+        if writer is not None:
+            writer.release()
+        end = datetime.datetime.now(datetime.timezone.utc)
+        start = datetime.datetime.fromisoformat(session["started_at"])
+        duration = (end - start).total_seconds()
+        with open(path, "rb") as fh:
+            video_bytes = fh.read()
+        os.unlink(path)
+        sid = session["session_id"]
+        key_video = f"{DEVICE}/{sid}/video.avi"
+        manifest = {
+            "schema": "asmana.capture/1",
+            "session_id": sid,
+            "device_id": session["device_id"],
+            "operator_id": session["operator_id"],
+            "started_at": session["started_at"],
+            "ended_at": end.isoformat(),
+            "duration_s": round(duration, 2),
+            "video": {"key": key_video, "codec": "MJPG", "container": "avi",
+                      "width": self.width, "height": self.height, "fps": self.fps,
+                      "frames": frames, "bytes": len(video_bytes)},
+            "streams_recorded": ["color"],
+            # Filled once real telemetry is wired in; placeholders keep the
+            # schema stable for GY-85 (IMU), NEO-6M (GPS), BMP280 (baro).
+            "sensors": {"gy85": None, "neo6m": None, "bmp280": None},
+            "notes": "v1 single-session color capture; 10-min rolling buffer TODO",
+        }
+        store = self._store_get()
+        video_url = store.put(key_video, video_bytes, "video/x-msvideo")
+        manifest_url = store.put(f"{DEVICE}/{sid}/manifest.json",
+                                 json.dumps(manifest, indent=2).encode(), "application/json")
+        print(f"[rec] STOP {sid} frames={frames} dur={duration:.1f}s -> {video_url}")
+        return {"ok": True, "manifest": manifest, "video_url": video_url,
+                "manifest_url": manifest_url, "store": store.kind, "location": store.location}
 
     def stop(self) -> None:
         self._stop.set()
@@ -286,6 +381,30 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        raw = self.rfile.read(length) if length else b""
+        try:
+            body = json.loads(raw) if raw else {}
+        except ValueError:
+            body = {}
+        if not STREAMER:
+            self._send(503, "application/json", b'{"ok":false,"error":"no streamer"}')
+            return
+        if path == "/record/start":
+            q = parse_qs(urlparse(self.path).query)
+            operator = (body.get("operator_id") or q.get("operator", [""])[0] or "").strip()
+            res = STREAMER.start_record(operator)
+            self._send(200 if res.get("ok") else 409, "application/json",
+                       json.dumps(res).encode())
+        elif path == "/record/stop":
+            res = STREAMER.stop_record()
+            self._send(200 if res.get("ok") else 409, "application/json",
+                       json.dumps(res, indent=2).encode())
+        else:
+            self._send(404, "text/plain", b"not found\n")
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
@@ -373,6 +492,12 @@ padding:11px 20px;border-radius:12px;font-size:15px;font-weight:600;cursor:point
 .btn.danger{background:var(--red);border-color:var(--red);color:#fff}
 .chk{display:flex;align-items:center;gap:8px;color:var(--ink);font-size:15px;margin-left:4px}
 .chk input{width:18px;height:18px;accent-color:var(--grn)}
+.opin{background:var(--panel);border:1px solid var(--edge);color:var(--ink);
+padding:11px 14px;border-radius:12px;font-size:15px;width:150px}
+.opin:focus{outline:none;border-color:var(--acc)}
+#recBtn.rec{background:var(--red);border-color:var(--red);color:#fff}
+.recdot{color:var(--red);animation:blink 1s steps(2,start) infinite}
+@keyframes blink{50%{opacity:.25}}
 .status{border:1px solid #244; background:rgba(58,208,122,.06);border-radius:12px;
 padding:12px 16px;color:var(--grn);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
 font-size:15px;margin-bottom:14px}
@@ -407,6 +532,8 @@ font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
     <button class="btn" id="listBtn">List Indices</button>
     <button class="btn danger" id="streamBtn">Stop Stream</button>
     <button class="btn" id="snapBtn">Snapshot</button>
+    <input id="operator" class="opin" placeholder="Operator ID" autocomplete="off">
+    <button class="btn" id="recBtn">&#9679; Record</button>
     <label class="chk"><input type="checkbox" id="autorec"> Auto-record detections</label>
   </div>
 
@@ -429,9 +556,10 @@ const MODE_PANELS = {          // which stream keys show per mode
   stereo: ["ir_left","ir_right","color"],
   depth:  ["depth","color"],
 };
-let INFO = null, mode = "stereo", streaming = true;
+let INFO = null, mode = "stereo", streaming = true, recording = false;
 const grid = document.getElementById("grid");
 const statusEl = document.getElementById("status");
+const recBtn = document.getElementById("recBtn");
 
 function toast(m){const t=document.getElementById("toast");t.textContent=m;t.classList.add("show");
   clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("show"),1800);}
@@ -480,8 +608,14 @@ async function refresh(){
       mode = INFO.camera_type==="stereo" ? "stereo" : (INFO.has_depth ? "depth" : "mono");
       refresh._init = true; setModeButtons(); render();
     }
-    statusEl.textContent = `stream ${streaming?"running":"stopped"} · ${INFO.camera_type} camera · `
+    recording = !!INFO.recording;
+    recBtn.innerHTML = recording ? "&#9632; Stop Capture" : "&#9679; Record";
+    recBtn.classList.toggle("rec", recording);
+    const base = `stream ${streaming?"running":"stopped"} · ${INFO.camera_type} camera · `
       + INFO.streams.map(s=>s.key+" "+s.fps.toFixed(0)+"fps").join("  ·  ");
+    statusEl.innerHTML = (recording && INFO.session)
+      ? `<span class="recdot">&#9679; REC</span> ${INFO.session.session_id} · op ${INFO.session.operator_id} · ${base}`
+      : base;
     setModeButtons();
     // update fps badges live without reloading imgs
     for(const s of INFO.streams){
@@ -514,6 +648,27 @@ document.getElementById("listBtn").addEventListener("click", ()=>{
   if(!INFO)return;
   const lines = INFO.streams.map(s=>`  ${s.idx===null?"—":("idx "+s.idx)}  ${s.key.padEnd(9)} ${s.kind.padEnd(6)} ${s.fps.toFixed(1)}fps`);
   alert(`Device: ${INFO.device}\nType: ${INFO.camera_type}  depth:${INFO.has_depth}  color:${INFO.has_color}\n\n`+lines.join("\n"));
+});
+recBtn.addEventListener("click", async ()=>{
+  if(!recording){
+    const opEl=document.getElementById("operator"); const op=opEl.value.trim();
+    if(!op){ toast("Enter an Operator ID to record"); opEl.focus(); return; }
+    recBtn.disabled=true;
+    try{
+      const r=await fetch("/record/start",{method:"POST",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({operator_id:op})});
+      const j=await r.json();
+      toast(j.ok ? "Recording · "+j.session.session_id : "Start failed: "+(j.error||""));
+    }catch(e){ toast("Start failed"); } finally{ recBtn.disabled=false; refresh(); }
+  } else {
+    recBtn.disabled=true; toast("Finalizing capture…");
+    try{
+      const r=await fetch("/record/stop",{method:"POST"});
+      const j=await r.json();
+      toast(j.ok ? `Saved ${j.manifest.video.frames} frames (${j.manifest.duration_s}s) → ${j.store}`
+                 : "Stop failed: "+(j.error||""));
+    }catch(e){ toast("Stop failed"); } finally{ recBtn.disabled=false; refresh(); }
+  }
 });
 document.querySelectorAll(".foot .btn").forEach(b=>b.addEventListener("click",()=>{
   toast(`"${b.dataset.ph}" — POTHOLE detection control, not wired in ASMaNA edge node`);
