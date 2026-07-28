@@ -84,7 +84,7 @@ class Streamer:
         self._rec_path: str | None = None
         self._rec_frames = 0
         self._session: dict | None = None
-        self._store = None
+        self._objstore = None
 
     # -- pipeline bring-up with graceful fallback ------------------------
     def _config(self, ir: bool, depth: bool, color: bool) -> rs.config:
@@ -276,9 +276,9 @@ class Streamer:
 
     # -- recording -------------------------------------------------------
     def _store_get(self):
-        if self._store is None:
-            self._store = make_store()
-        return self._store
+        if self._objstore is None:
+            self._objstore = make_store()
+        return self._objstore
 
     def _record_frame(self, bgr: np.ndarray) -> None:
         with self._rec_lock:
