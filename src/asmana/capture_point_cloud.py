@@ -70,19 +70,15 @@ def points_to_xyz_rgb(
 
 
 def save_ply(path: str, points: rs.points, color_frame: rs.video_frame) -> int:
-    """Write a textured .ply using the native RealSense exporter.
+    """Write a textured .ply from a computed point cloud.
 
-    Returns the number of vertices written. ``export_to_ply`` embeds the color
-    as a texture; we set binary output for compactness.
+    Uses ``rs.points.export_to_ply``, which writes the vertices and maps the
+    given color frame as per-vertex texture. Returns the vertex count.
     """
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    ply = rs.save_to_ply(path)
-    ply.set_option(rs.save_to_ply.option_ply_binary, True)
-    ply.set_option(rs.save_to_ply.option_ply_normals, False)
-    # process() consumes a frameset-like object; the points frame carries the
-    # geometry and the mapped color provides the texture.
-    ply.process(color_frame)  # texture source
-    ply.process(points)       # geometry -> triggers the file write
+    # export_to_ply(filename, texture_source): the color frame must be the one
+    # previously passed to pointcloud.map_to() so texture coords line up.
+    points.export_to_ply(path, color_frame)
     return points.size()
 
 
