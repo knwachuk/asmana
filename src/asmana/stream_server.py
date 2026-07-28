@@ -19,7 +19,10 @@ Endpoints:
   /snapshot.jpg     downloadable still; ?keys=a,b,c composites those sensors
                     (defaults to color), labeled, with a timestamped filename
   /cloud.ply        on-demand textured point cloud (needs depth)
+  /captures         JSON: recorded sessions (grouped, enriched from manifests)
+  /download?key=    download a stored object (video or manifest) as attachment
   /healthz          plain-text status
+  POST /record/start {operator_id}  ·  POST /record/stop
 
 SECURITY: UNAUTHENTICATED, for trusted LAN / dev use only. Authentication,
 authorization, and TLS are a deliberate later layer (the gateway) before any
@@ -356,6 +359,49 @@ class Streamer:
         return {"ok": True, "manifest": manifest, "video_url": video_url,
                 "manifest_url": manifest_url, "store": store.kind, "location": store.location}
 
+    def list_captures(self) -> dict:
+        """Group stored objects into sessions and enrich from each manifest."""
+        store = self._store_get()
+        try:
+            objs = store.list()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[captures] list failed: {exc}")
+            return {"store": store.kind, "location": store.location, "captures": []}
+        sessions: dict[str, dict] = {}
+        for key, size in objs:
+            parts = key.split("/")
+            if len(parts) < 2:
+                continue
+            sess, base = parts[-2], parts[-1]
+            entry = sessions.setdefault(sess, {"session_id": sess, "files": {}})
+            entry["files"][base] = {"key": key, "size": size}
+        out = []
+        for entry in sessions.values():
+            mf = entry["files"].get("manifest.json")
+            if mf:
+                try:
+                    m = json.loads(store.get(mf["key"]))
+                    for k in ("device_id", "operator_id", "started_at", "ended_at", "duration_s"):
+                        entry[k] = m.get(k)
+                    entry["video_meta"] = m.get("video", {})
+                    entry["sensors"] = m.get("sensors", {})
+                except Exception:  # noqa: BLE001
+                    pass
+            out.append(entry)
+        out.sort(key=lambda e: e.get("started_at") or "", reverse=True)
+        return {"store": store.kind, "location": store.location, "captures": out}
+
+    def get_object(self, key: str) -> bytes | None:
+        """Fetch an object, but only if it exists in the store (no arbitrary reads)."""
+        store = self._store_get()
+        try:
+            valid = {k for k, _ in store.list()}
+        except Exception:  # noqa: BLE001
+            return None
+        if key not in valid:
+            return None
+        return store.get(key)
+
     def stop(self) -> None:
         self._stop.set()
 
@@ -441,6 +487,22 @@ class Handler(BaseHTTPRequestHandler):
                            {"Content-Disposition": f'attachment; filename="{DEVICE}_cloud.ply"'})
             else:
                 self._send(503, "text/plain", b"point cloud unavailable (needs depth+color)\n")
+        elif path == "/captures":
+            body = json.dumps(STREAMER.list_captures() if STREAMER else {}).encode()
+            self._send(200, "application/json", body)
+        elif path == "/download":
+            key = parse_qs(urlparse(self.path).query).get("key", [""])[0]
+            data = STREAMER.get_object(key) if (STREAMER and key) else None
+            if data is None:
+                self._send(404, "text/plain", b"not found\n")
+            else:
+                parts = key.split("/")
+                fname = ("_".join(parts[-2:]) if len(parts) >= 2 else parts[-1])
+                ctype = ("video/x-msvideo" if key.endswith(".avi")
+                         else "application/json" if key.endswith(".json")
+                         else "application/octet-stream")
+                self._send(200, ctype, data,
+                           {"Content-Disposition": f'attachment; filename="{fname}"'})
         else:
             self._send(404, "text/plain", b"not found\n")
 
@@ -517,6 +579,18 @@ font-family:ui-monospace,Menlo,monospace;font-size:14px;letter-spacing:.5px}
 border:1px solid var(--acc);color:var(--ink);padding:10px 16px;border-radius:10px;
 font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
 #toast.show{opacity:1}
+.capwrap{margin-top:24px}
+.caphead{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.caphead span{font-size:17px;font-weight:700}
+.captbl{width:100%;border-collapse:collapse;background:var(--panel);
+border:1px solid var(--edge);border-radius:12px;overflow:hidden;font-size:14px}
+.captbl th,.captbl td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--edge)}
+.captbl th{color:var(--mut);font-weight:600;background:#0c1320}
+.captbl td{font-family:ui-monospace,Menlo,monospace;color:var(--ink)}
+.captbl tr:last-child td{border-bottom:0}
+.dl{color:#6cf;text-decoration:none;margin-right:14px}
+.dl:hover{text-decoration:underline}
+.empty{color:var(--mut);padding:12px}
 </style></head>
 <body><div class="wrap">
   <div class="top">
@@ -548,6 +622,16 @@ font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
   <div class="note">Edge node — unauthenticated LAN/dev stream. Detection controls
   (auto-record, clip, confidence) are placeholders from the POTHOLE workflow and are
   not wired in the ASMaNA edge node.</div>
+
+  <div class="capwrap">
+    <div class="caphead"><span>Captures</span>
+      <button class="btn" id="capRefresh">Refresh</button></div>
+    <table class="captbl"><thead><tr>
+      <th>Started (UTC)</th><th>Operator</th><th>Device</th><th>Dur</th>
+      <th>Frames</th><th>Size</th><th>Download</th>
+    </tr></thead><tbody id="capbody"></tbody></table>
+    <div class="note" id="capstore"></div>
+  </div>
 </div>
 <div id="toast"></div>
 <script>
@@ -667,14 +751,41 @@ recBtn.addEventListener("click", async ()=>{
       const j=await r.json();
       toast(j.ok ? `Saved ${j.manifest.video.frames} frames (${j.manifest.duration_s}s) → ${j.store}`
                  : "Stop failed: "+(j.error||""));
-    }catch(e){ toast("Stop failed"); } finally{ recBtn.disabled=false; refresh(); }
+    }catch(e){ toast("Stop failed"); } finally{ recBtn.disabled=false; refresh(); loadCaptures(); }
   }
 });
 document.querySelectorAll(".foot .btn").forEach(b=>b.addEventListener("click",()=>{
   toast(`"${b.dataset.ph}" — POTHOLE detection control, not wired in ASMaNA edge node`);
 }));
 
+async function loadCaptures(){
+  try{
+    const d = await (await fetch("/captures")).json();
+    const body = document.getElementById("capbody"); body.innerHTML = "";
+    const caps = d.captures || [];
+    if(!caps.length){
+      body.innerHTML = '<tr><td colspan="7" class="empty">No captures yet — enter an Operator ID and press Record.</td></tr>';
+    }
+    for(const c of caps){
+      const vid = c.files && c.files["video.avi"] ? c.files["video.avi"].key : null;
+      const man = c.files && c.files["manifest.json"] ? c.files["manifest.json"].key : null;
+      const vm = c.video_meta || {};
+      const size = vm.bytes ? (vm.bytes/1048576).toFixed(1)+" MB" : "—";
+      const started = c.started_at ? c.started_at.replace("T"," ").slice(0,19) : "—";
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${started}</td><td>${c.operator_id||"—"}</td><td>${c.device_id||"—"}</td>`
+        + `<td>${c.duration_s!=null?c.duration_s+"s":"—"}</td><td>${vm.frames??"—"}</td><td>${size}</td>`
+        + `<td>${vid?`<a class="dl" href="/download?key=${encodeURIComponent(vid)}" download>video</a>`:""}`
+        + `${man?`<a class="dl" href="/download?key=${encodeURIComponent(man)}" download>metadata</a>`:""}</td>`;
+      body.appendChild(tr);
+    }
+    document.getElementById("capstore").textContent = d.location ? ("store: "+d.location) : "";
+  }catch(e){ /* keep last render */ }
+}
+document.getElementById("capRefresh").addEventListener("click", loadCaptures);
+
 refresh(); setInterval(refresh, 1000);
+loadCaptures();
 </script></body></html>"""
 
 

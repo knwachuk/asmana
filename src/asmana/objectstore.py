@@ -40,6 +40,20 @@ class FilesystemStore:
             fh.write(data)
         return f"file://{path}"
 
+    def list(self, prefix: str = "") -> list[tuple[str, int]]:
+        out = []
+        for base, _dirs, files in os.walk(self.root):
+            for f in files:
+                p = os.path.join(base, f)
+                key = os.path.relpath(p, self.root)
+                if key.startswith(prefix):
+                    out.append((key, os.path.getsize(p)))
+        return out
+
+    def get(self, key: str) -> bytes:
+        with open(os.path.join(self.root, key), "rb") as fh:
+            return fh.read()
+
 
 class S3Store:
     """S3-compatible store (MinIO or AWS S3) via the minio SDK."""
@@ -55,6 +69,18 @@ class S3Store:
         self._c.put_object(self.bucket, key, io.BytesIO(data), length=len(data),
                            content_type=content_type)
         return f"s3://{self.bucket}/{key}"
+
+    def list(self, prefix: str = "") -> list[tuple[str, int]]:
+        return [(o.object_name, o.size)
+                for o in self._c.list_objects(self.bucket, prefix=prefix, recursive=True)]
+
+    def get(self, key: str) -> bytes:
+        resp = self._c.get_object(self.bucket, key)
+        try:
+            return resp.read()
+        finally:
+            resp.close()
+            resp.release_conn()
 
 
 def make_store():
