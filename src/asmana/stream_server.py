@@ -16,7 +16,8 @@ Endpoints:
   /                 the Camera Workspace UI
   /indices          JSON: camera type + the streams/sensors available
   /stream/<key>     MJPEG for a sensor (key = ir_left|ir_right|color|depth)
-  /snapshot.jpg     latest color (or idx 0) still
+  /snapshot.jpg     downloadable still; ?keys=a,b,c composites those sensors
+                    (defaults to color), labeled, with a timestamped filename
   /cloud.ply        on-demand textured point cloud (needs depth)
   /healthz          plain-text status
 
@@ -38,6 +39,7 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 import cv2
 import numpy as np
@@ -217,6 +219,32 @@ class Streamer:
         with self.lock:
             return self.jpg.get(key)
 
+    def snapshot(self, keys: list[str]) -> bytes | None:
+        """Composite the latest frame of each requested sensor into one labeled JPEG."""
+        keys = [k for k in keys if k in STREAM_META] or ["color"]
+        with self.lock:
+            raw = {k: self.jpg.get(k) for k in keys}
+        imgs = []
+        for k in keys:
+            buf = raw.get(k)
+            if not buf:
+                continue
+            im = cv2.imdecode(np.frombuffer(buf, np.uint8), cv2.IMREAD_COLOR)
+            if im is None:
+                continue
+            label = STREAM_META[k][1]
+            cv2.rectangle(im, (0, 0), (im.shape[1], 26), (0, 0, 0), -1)
+            cv2.putText(im, label, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
+                        (255, 255, 255), 1, cv2.LINE_AA)
+            imgs.append(im)
+        if not imgs:
+            return None
+        h = min(i.shape[0] for i in imgs)
+        imgs = [cv2.resize(i, (round(i.shape[1] * h / i.shape[0]), h)) for i in imgs]
+        canvas = cv2.hconcat(imgs) if len(imgs) > 1 else imgs[0]
+        ok, enc = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
+        return enc.tobytes() if ok else None
+
     def indices(self) -> dict:
         with self.lock:
             streams = []
@@ -276,8 +304,17 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(404, "text/plain", b"unknown stream\n")
         elif path == "/snapshot.jpg":
-            img = (STREAMER.latest("color") or STREAMER.latest("ir_left")) if STREAMER else None
-            self._send(200, "image/jpeg", img) if img else self._send(503, "text/plain", b"no frame\n")
+            qs = parse_qs(urlparse(self.path).query)
+            keys = [k for k in qs.get("keys", [""])[0].split(",") if k]
+            img = STREAMER.snapshot(keys) if STREAMER else None
+            if img:
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                tag = "-".join(keys) if keys else "color"
+                fname = f"{DEVICE}_{tag}_{stamp}.jpg"
+                self._send(200, "image/jpeg", img,
+                           {"Content-Disposition": f'attachment; filename="{fname}"'})
+            else:
+                self._send(503, "text/plain", b"no frame\n")
         elif path == "/cloud.ply":
             data = STREAMER.get_ply() if STREAMER else None
             if data:
@@ -465,7 +502,13 @@ document.getElementById("streamBtn").addEventListener("click", e=>{
   render();
 });
 document.getElementById("snapBtn").addEventListener("click", ()=>{
-  window.open("/snapshot.jpg","_blank");
+  // snapshot exactly the panels currently on screen (composited, one file)
+  const keys = [...grid.querySelectorAll("img[data-key]")].map(i=>i.dataset.key);
+  const url = "/snapshot.jpg" + (keys.length ? "?keys="+encodeURIComponent(keys.join(",")) : "");
+  const a = document.createElement("a");
+  a.href = url; a.download = "";           // Content-Disposition sets the filename
+  document.body.appendChild(a); a.click(); a.remove();
+  toast("Snapshot: " + (keys.join(" · ") || "color"));
 });
 document.getElementById("listBtn").addEventListener("click", ()=>{
   if(!INFO)return;
