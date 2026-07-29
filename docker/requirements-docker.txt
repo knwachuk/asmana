@@ -8,3 +8,4 @@
 pyrealsense2>=2.54.1
 numpy>=1.24,<2.1
 opencv-python-headless>=4.8.0
+minio>=7.2            # S3-compatible client for the capture object store (MinIO/AWS)
